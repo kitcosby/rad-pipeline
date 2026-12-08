@@ -36,10 +36,14 @@ in state INTAKE, seeded from this cycle's intent, baseline (carried as
 provenance), artifact inventory and open findings — into the evidence
 store, and returns its cycle_id on the RunResult.
 
-PROVISIONAL (WP2 open question Q1: no stage-state vocabulary exists in
-the specs): stage records use the states "completed", "failed" and
-"blocked". Stage-record attempt is always 1; retries live at task
-level, where attempt records are per-attempt evidence.
+PROVISIONAL items that remain are named in README-WP3. Stage-record
+state is no longer one of them (WP2 Q1 / WP3 P1, locked PR-R1):
+the vocabulary is pending | running | completed | failed | blocked
+(radpipe.validate.STAGE_STATES). This scheduler writes a stage record
+only at the stage boundary, so the recorded state is one of
+completed | failed | blocked. pending and running are reserved for an
+in-flight record. Stage-record attempt is always 1; retries live at
+task level, where attempt records are per-attempt evidence.
 """
 
 from __future__ import annotations
@@ -184,7 +188,7 @@ class TaskResult:
 @dataclass
 class StageResult:
     stage_id: str
-    status: str  # completed | failed | blocked
+    status: str  # radpipe.validate.STAGE_TERMINAL_STATES
     tasks: dict[str, TaskResult] = field(default_factory=dict)
     gate_decisions: list[GateDecision] = field(default_factory=list)
     max_concurrency: int = 0
@@ -196,7 +200,7 @@ class StageResult:
 class RunResult:
     run_id: str
     cycle_id: str
-    status: str  # completed | failed | blocked
+    status: str  # radpipe.validate.STAGE_TERMINAL_STATES
     stages: list[StageResult] = field(default_factory=list)
     next_cycle_id: str | None = None
     duplicate: bool = False
@@ -601,6 +605,12 @@ class Scheduler:
         completed_at: str,
         previous_stage_id: str | None,
     ) -> None:
+        if stage_result.status not in _validate.STAGE_TERMINAL_STATES:
+            raise RuntimeError(
+                "stage record state "
+                f"{stage_result.status!r} is not a terminal stage state "
+                f"{list(_validate.STAGE_TERMINAL_STATES)}"
+            )
         record = {
             "schema_version": "0.1",
             "stage_id": stage.stage_id,

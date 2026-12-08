@@ -61,6 +61,30 @@ class RejectionTests(unittest.TestCase):
         cycle["state"] = "SHIPPED"
         self.assertRejected(cycle, "cycle", needle="state")
 
+    def test_unknown_enum_value_stage_state(self):
+        stage = load_fixture("stage")
+        stage["state"] = "done"
+        self.assertRejected(stage, "stage", needle="state")
+
+    def test_stage_state_enum_matches_vocabulary(self):
+        schema = validate.load_schema("stage")
+        self.assertEqual(
+            tuple(schema["properties"]["state"]["enum"]),
+            validate.STAGE_STATES,
+        )
+        self.assertTrue(
+            set(validate.STAGE_TERMINAL_STATES).issubset(validate.STAGE_STATES)
+        )
+
+    def test_inflight_stage_states_validate(self):
+        for state in ("pending", "running"):
+            stage = load_fixture("stage")
+            stage["state"] = state
+            stage["completed_at"] = None
+            stage["policy_decision_ref"] = None
+            with self.subTest(state=state):
+                self.assertEqual(validate.check(stage, "stage"), [])
+
     def test_unknown_enum_value_evidence_class(self):
         evidence = load_fixture("evidence")
         evidence["class"] = "GUESSED"

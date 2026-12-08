@@ -145,10 +145,10 @@ fail-N-times counter, sleep, concurrency probe).
 Choices forced by WP2's open questions or spec silence — each is
 **provisional**, named here rather than silently baked in:
 
-- **P1 (extends WP2 Q1 — stage-state vocabulary).** No stage-state
-  enum exists in the specs. Stage records written by the scheduler use
-  `"completed"`, `"failed"`, `"blocked"`. (WP2's own stage fixture
-  used `"completed"`, so at least that value has precedent.)
+- **P1 (extends WP2 Q1 — stage-state vocabulary).** Locked by PR-R1:
+  the stage-record enum is `pending | running | completed | failed | blocked`.
+  Records this scheduler writes at the stage boundary still use
+  `"completed"`, `"failed"`, `"blocked"` only.
 - **P2 (side-state return target).** STATE-MACHINE.md says
   WAITING_FOR_INPUT / BLOCKED "return only when …" without naming the
   destination. Implemented as: return to the primary state the side

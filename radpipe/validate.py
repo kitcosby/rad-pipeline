@@ -37,6 +37,13 @@ _KIND_TO_FILE = {
 
 KINDS = tuple(_KIND_TO_FILE)
 
+# Locked stage-record vocabulary (WP2 Q1 / WP3 P1, PR-R1).
+# The schema enum is authoritative; tests require this tuple to match it.
+STAGE_STATES = ("pending", "running", "completed", "failed", "blocked")
+# Written by the scheduler when a stage finishes. pending and running
+# are valid for an in-flight record this core does not emit.
+STAGE_TERMINAL_STATES = ("completed", "failed", "blocked")
+
 
 class ValidationError(Exception):
     """Raised when a record fails validation; carries every error found."""

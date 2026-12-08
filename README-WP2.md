@@ -98,6 +98,9 @@ fixture validates against both the seed schema and the WP2 schema).
   `state` but enumerates values nowhere (STATE-MACHINE.md is
   cycle-level). The schema accepts any non-empty string. What is the
   stage-state enum (e.g. pending/running/completed/failed)?
+  **Locked PR-R1 (2026-12-08):** `pending | running | completed | failed | blocked`.
+  See CONTRACTS.md "Stage record" and `schemas/stage.schema.json`.
+  The scheduler still records only the terminal three at the stage boundary.
 - **Q2. Which stage kinds are "executable"?** The contract requires
   `command_ref`/`exit_code` "when executable" without saying which of
   the nine kinds that covers. Encoded instead as an invariant —

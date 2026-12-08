@@ -18,6 +18,8 @@ Required: schema_version, project_id, cycle_id, created_at (RFC 3339 UTC), inten
 ## Stage record
 Required: stage_id, cycle_id, run_id, attempt, kind, state, depends_on, inputs, outputs, actor, started_at, completed_at, command_ref and exit_code when executable, policy_decision_ref.
 Kind values: design, build, test, audit, reconcile, correction, regression, acceptance, release.
+State values: pending, running, completed, failed, blocked.
+The scheduler writes the stage record when the stage finishes, so an emitted record uses a terminal state: completed, failed, or blocked. pending and running are the in-flight values; completed_at may be null on those records. A free-string state is not valid.
 
 ## Artifact record
 Required: artifact_id, project_id, type, canonical_location, revision, content_hash when available, authority, valid_from and optional supersedes.
