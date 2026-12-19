@@ -119,3 +119,98 @@ FAILED-PREFLIGHT) and the fixed gate re-ran clean.
   copy: `/home/mcpgw/projects/rad-pipeline/work/rad-pipeline/tools/`
   on the Lampy distro (identical hash).
 - `verify_deploy_gate_chain.py` — the independent chain verifier.
+
+---
+
+# tools/ — the Lampy config gate
+
+## The rule
+
+**Production changes to the Lampy distro's config surfaces —
+supervisor (`/etc/supervisor/conf.d/lampy.conf`), Apache
+(`/etc/apache2/sites-available/lampy.conf`, `ports.conf`), and James
+(`/opt/james/james-server-jpa-guice/conf/*.xml`) — go through the
+config gate.** It is the deploy gate's sibling: same phases, same
+verdicts, same evidence discipline, its own chain
+(`config-gate-evidence.jsonl` in the same evidence directory).
+
+The config surface itself is captured as code in the **lampy-admin**
+repo under `distro-config/` (see its MANIFEST.md) — with two surfaces
+deliberately withheld from that public repo because the live files
+embed secret values: the supervisor config (forum `environment=`
+literals) and four James XMLs (TLS keystore `<secret>` elements).
+The gate operates on the live files regardless; only the snapshot
+is withheld.
+
+## Usage
+
+```sh
+# on the Lampy distro, as root
+python3 tools/config_gate.py --target supervisor --candidate <new lampy.conf>
+python3 tools/config_gate.py --target apache [--name lampy.conf|ports.conf] --candidate <file>
+python3 tools/config_gate.py --target james [--name <file>.xml] --candidate <file>
+python3 tools/config_gate.py --target james --candidate <file> --dry-run
+```
+
+Exit codes: 0 = DEPLOYED / NO-OP / DRY-RUN · 2 = FAILED-PREFLIGHT ·
+3 = FAILED-ROLLED-BACK · 4 = gate internal / usage error.
+
+## What runs at each phase
+
+**Pre-flight** (nothing is touched): sha256 candidate vs live —
+identical → **NO-OP**. Otherwise a diff summary, then per-target
+validation of the candidate:
+
+- supervisor: `RawConfigParser(strict=False)` must parse it (the live
+  config legitimately repeats an option key in one section, which
+  supervisor merges and strict configparser rejects).
+- apache: the candidate is staged into a scratch copy of
+  `/etc/apache2` — **with symlinks preserved**, because
+  `sites-enabled/lampy.conf` is a symlink to `sites-available/` and a
+  dereferencing copy would test a frozen copy of the old vhost
+  instead of the candidate — and `apache2ctl -t` against the staged
+  tree must answer "Syntax OK".
+- james: the candidate XML must parse as well-formed XML.
+
+**Deploy**: timestamped backup, in-place write (temp + hash verify +
+rename, mode/owner preserved), then activation — supervisor:
+`supervisorctl reread + update`; apache: `apache2ctl graceful`
+(fallback: supervisor restart of apache2 only); james:
+`supervisorctl restart james`.
+
+**Post-flight** (any failure → auto-rollback + re-activate,
+FAILED-ROLLED-BACK): supervisor status sane (no FATAL/BACKOFF,
+RUNNING count not below pre-flight; the record also captures which
+pids changed — a comment-only change must change none); apache
+`GET /` on :80 answers 200; james SMTP port 2525 accepts a
+connection.
+
+## Proof state (2026-12-18, chain seq 0–9)
+
+- supervisor: NO-OP; comment-only DEPLOYED (`reread` answered "No
+  config updates to processes", `pids_changed: {}` — nothing
+  restarted); canonical restore DEPLOYED; live file back at its
+  starting hash.
+- apache: comment-only DEPLOYED via `apache2ctl graceful`, route
+  check 200; canonical restore DEPLOYED.
+- **seq 5 is the honest failure**: the first bogus-directive negative
+  proof *passed* pre-flight because the staged tree dereferenced the
+  sites-enabled symlink (see above), deployed, failed activation, and
+  was auto-rolled-back live (FAILED-ROLLED-BACK, apache restored and
+  verified). The staging fix followed; seq 6 re-ran the same broken
+  candidate to FAILED-PREFLIGHT with the live file untouched, and
+  seq 7 confirmed a valid candidate still passes the fixed staging.
+- james: **DRY-RUN only** (seq 8: comment-modified logback.xml passed
+  XML validation in pre-flight; seq 9: malformed XML →
+  FAILED-PREFLIGHT). The james deploy path is implemented but its
+  **live proof is deferred to the first real James config change** —
+  James was not restarted for the proofs.
+
+## Files
+
+- `config_gate.py` — the gate (stdlib only, Python 3.10+). Deployed
+  copy: `/home/mcpgw/projects/rad-pipeline/work/rad-pipeline/tools/`
+  on the Lampy distro (identical hash).
+- `verify_config_gate_chain.py` — the independent chain verifier
+  (shares no code with the gate). First verification:
+  `records=10 breaks=0 head=99dea7e8…`.
