@@ -40,20 +40,36 @@ Phases:
                    is unavailable
                  james: supervisorctl restart james
   POST-FLIGHT  per target:
-                 supervisor: status sane (no FATAL/BACKOFF, RUNNING
-                   count >= the pre-flight count)
+                 supervisor: the after snapshot is COMPARED against
+                   the pre-flight snapshot (polled until states settle
+                   or the health timeout). A deploy fails only if a
+                   program's state worsened — healthy -> FATAL/BACKOFF,
+                   a state regression in an untouched program, or a
+                   program the change touched not back in its expected
+                   (pre-change) state after its restart window. Bad
+                   states that are unchanged from pre-flight (e.g. the
+                   pre-existing apache2 FATAL: httpd serves :80 while
+                   supervisorctl shows FATAL, awaiting a supervised
+                   restart window) are carried and reported as
+                   pre-existing, never fatal. (v1.0.0 required zero bad
+                   programs in a single snapshot; the gate's first real
+                   supervisor deploy — the 2026-12-19 forum-secrets
+                   move, chain seq 10 — false-failed on exactly that:
+                   the pre-existing apache2 FATAL plus a snapshot that
+                   raced forum's restart.)
                  apache: GET / on 127.0.0.1:80 answers 200
                  james: SMTP port 127.0.0.1:2525 accepts a connection
                Any failure -> auto-rollback from the backup,
                re-activate, FAILED-ROLLED-BACK, exit 3.
 
 Config-as-code: the captured surface lives in the lampy-admin repo
-under distro-config/ (see its MANIFEST.md). NOTE: two surfaces are
+under distro-config/ (see its MANIFEST.md). NOTE: four James XMLs are
 deliberately NOT in that public repo because the live files embed
-secret values — the supervisor config (forum environment= literals)
-and four James XMLs (TLS keystore <secret> elements). The gate still
-operates on the live files on the distro; only the repo snapshot is
-withheld for those.
+secret values (TLS keystore <secret> elements). The supervisor config
+was withheld for the same reason (forum environment= literals) until
+2026-12-19, when those credentials moved to a locked secrets file and
+the cleaned config joined the capture. The gate operates on the live
+files on the distro regardless; only repo snapshots are withheld.
 
 Stdlib only. Python 3.10+.
 """
@@ -78,7 +94,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-GATE_VERSION = "1.0.0"
+GATE_VERSION = "1.1.0"
 GENESIS_HASH = "0" * 64
 
 SUPER = ["supervisorctl", "-c", "/etc/supervisor/conf.d/lampy.conf"]
@@ -258,8 +274,123 @@ def status_snapshot() -> dict:
         "running": sum(1 for p in progs.values() if p["state"] == "RUNNING"),
         "bad": {n: p["state"] for n, p in progs.items()
                 if p["state"] in ("FATAL", "BACKOFF")},
+        "states": {n: p["state"] for n, p in progs.items()},
         "pids": {n: p["pid"] for n, p in progs.items()},
     }
+
+
+BAD_STATES = ("FATAL", "BACKOFF")
+TRANSITIONAL_STATES = ("STARTING", "STOPPING")
+
+
+def _program_sections(text: str):
+    """Parse a supervisor config into ({program: body}, {section: body})."""
+    parser = configparser.RawConfigParser(strict=False)
+    parser.read_string(text)
+    progs, others = {}, {}
+    for section in parser.sections():
+        body = dict(parser.items(section))
+        if section.startswith("program:"):
+            progs[section.split(":", 1)[1]] = body
+        else:
+            others[section] = body
+    return progs, others
+
+
+def touched_programs(candidate: Path, deployed: Path) -> dict:
+    """Which [program:*] sections differ between the live config and the
+    candidate. Those programs are the ones an activation may restart, so
+    post-flight grants them a restart window and expects them back in
+    their pre-change state. A difference in any non-program section (or
+    an unparseable side) sets global_change, which treats every program
+    as touched."""
+    try:
+        cand_progs, cand_others = _program_sections(candidate.read_text(errors="replace"))
+        live_progs, live_others = _program_sections(deployed.read_text(errors="replace"))
+    except Exception:  # noqa: BLE001 - conservative: everything touched
+        return {"touched": [], "global_change": True}
+    touched = sorted(
+        n for n in set(cand_progs) | set(live_progs)
+        if cand_progs.get(n) != live_progs.get(n)
+    )
+    return {"touched": touched, "global_change": cand_others != live_others}
+
+
+def supervisor_compare(before: dict, after: dict, touched: set) -> tuple:
+    """Compare two supervisor program maps {name: {state, pid}}.
+
+    Returns (ok, details). Failure means a program's state WORSENED
+    relative to before:
+      * healthy -> FATAL/BACKOFF (any program);
+      * a program present before but missing now, unless the change
+        removed it (it is in `touched`);
+      * a state change to a different non-bad state in a program whose
+        expected state is its pre-change state — i.e. an untouched
+        program regressed (RUNNING -> STOPPED), or a touched program
+        did not come back to its pre-change state after restarting;
+      * a program added by the change sitting in a bad state.
+    A bad state unchanged from before is pre-existing: reported, never
+    fatal. Bad -> healthy is an improvement. Pid changes alone (a
+    restart that returns to the same state) are recorded, not fatal.
+    details["pending"] is True while a verdict could still change by
+    waiting: any program in a transitional state, or a worsened program
+    in BACKOFF (supervisor still retrying it).
+    """
+    worsened, preexisting_bad, improved = {}, {}, {}
+    state_changes, added, removed = {}, [], []
+    pending = False
+    for name in sorted(set(before) | set(after)):
+        b = before.get(name)
+        a = after.get(name)
+        if a is not None and a["state"] in TRANSITIONAL_STATES:
+            pending = True
+        if b is None:
+            added.append(name)
+            if a["state"] in BAD_STATES:
+                worsened[name] = {"before": None, "after": a["state"],
+                                  "reason": "added by the change and in a bad state"}
+            continue
+        if a is None:
+            removed.append(name)
+            if name not in touched:
+                worsened[name] = {"before": b["state"], "after": None,
+                                  "reason": "program vanished without its config changing"}
+            continue
+        bs, as_ = b["state"], a["state"]
+        if bs in BAD_STATES and as_ in BAD_STATES:
+            preexisting_bad[name] = as_
+        elif as_ in BAD_STATES:
+            worsened[name] = {"before": bs, "after": as_,
+                              "reason": "healthy -> bad"}
+            if as_ == "BACKOFF":
+                pending = True
+        elif bs in BAD_STATES:
+            improved[name] = {"before": bs, "after": as_}
+        elif as_ != bs:
+            state_changes[name] = {"before": bs, "after": as_}
+            worsened[name] = {
+                "before": bs, "after": as_,
+                "reason": ("touched program not back in its pre-change state"
+                           if name in touched else
+                           "state regression in a program the change did not touch"),
+            }
+    pids_changed = {
+        n: [before[n]["pid"], after[n]["pid"]]
+        for n in set(before) & set(after)
+        if before[n]["pid"] != after[n]["pid"]
+    }
+    details = {
+        "ok": not worsened,
+        "pending": pending,
+        "worsened": worsened,
+        "preexisting_bad": preexisting_bad,
+        "improved": improved,
+        "state_changes": state_changes,
+        "added": added,
+        "removed": removed,
+        "pids_changed": pids_changed,
+    }
+    return not worsened, details
 
 
 def http_status(port: int, path: str, timeout=10):
@@ -300,6 +431,9 @@ def supervisor_validate(candidate: Path, record: dict) -> bool:
         record["notes"].append("candidate has no program sections; aborting")
         return False
     record["preflight"]["status_before"] = status_snapshot()
+    touch = touched_programs(candidate, SUPERVISOR_FILE)
+    record["preflight"]["touched_programs"] = touch["touched"]
+    record["preflight"]["global_change"] = touch["global_change"]
     return True
 
 
@@ -403,22 +537,45 @@ def activate(target: str, record: dict, phase: str) -> bool:
     return False
 
 
+def supervisor_postflight(record: dict) -> dict:
+    """Poll supervisor status and compare each snapshot against the
+    pre-flight one (see supervisor_compare for the verdict rules).
+    Returns the post-flight details dict; details["ok"] is the verdict.
+    Polls until the comparison settles (no verdict-relevant state is
+    transitional) or HEALTH_TIMEOUT_S elapses."""
+    before_snap = record["preflight"].get("status_before", {})
+    before = {
+        n: {"state": before_snap.get("states", {}).get(n), "pid": pid}
+        for n, pid in before_snap.get("pids", {}).items()
+    }
+    touched = set(record["preflight"].get("touched_programs", []))
+    if record["preflight"].get("global_change"):
+        touched |= set(before)
+    deadline = time.time() + HEALTH_TIMEOUT_S
+    attempts = 0
+    snap, details = {}, {}
+    while True:
+        attempts += 1
+        snap = status_snapshot()
+        after = {
+            n: {"state": snap["states"].get(n), "pid": pid}
+            for n, pid in snap["pids"].items()
+        }
+        _, details = supervisor_compare(before, after, touched)
+        if details["ok"] or not details["pending"] or time.time() >= deadline:
+            break
+        time.sleep(3)
+    details["attempts"] = attempts
+    details["status_after"] = snap
+    return details
+
+
 def postflight(target: str, record: dict) -> bool:
     post = {}
     if target == "supervisor":
-        snap = status_snapshot()
-        post["status_after"] = snap
-        before = record["preflight"].get("status_before", {})
-        ok = not snap["bad"] and snap["running"] >= before.get("running", 0)
-        changed_pids = {
-            n: [before.get("pids", {}).get(n), snap["pids"].get(n)]
-            for n in snap["pids"]
-            if before.get("pids", {}).get(n) != snap["pids"].get(n)
-        }
-        post["pids_changed"] = changed_pids
-        post["ok"] = ok
+        post.update(supervisor_postflight(record))
         record["postflight"] = post
-        return ok
+        return post["ok"]
     if target == "apache":
         deadline = time.time() + HEALTH_TIMEOUT_S
         code = None
