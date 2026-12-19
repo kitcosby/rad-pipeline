@@ -1,6 +1,6 @@
 # RAD Pipeline — Architecture (Program-Standard Companion)
 
-> Living document — last full review: 2026-12-08; reviewed HEAD: `35746847bc8aa17983c589934d31d465a35d1f68` (branch `main`). Companion to `docs/ARCHITECTURE.md` (the design baseline maintained by the RAD work packages); this file does not replace or contradict it — it renders the same system in the program-standard context / level-1 DFD / ERD form, grounded in the code and schemas at the reviewed HEAD.
+> Living document — last full review: 2026-12-08; reviewed HEAD: `35746847bc8aa17983c589934d31d465a35d1f68` (branch `main`). Diagram rebuild: 2026-12-18 (Wave 1) — ERD, DFD and context diagram rebuilt in build order (ERD first, then DFD, then context) to close the 2026-12-18 diagram-audit gaps for this repo, including the config-gate item from the audit coordinator's addendum; gate and mail facts grounded in `tools/README.md` and the Lampy platform SAD §4.5, §4.11, §8.1. Companion to `docs/ARCHITECTURE.md` (the design baseline maintained by the RAD work packages); this file does not replace or contradict it — it renders the same system in the program-standard context / level-1 DFD / ERD form, grounded in the code and schemas at the reviewed HEAD.
 
 ## 1. System overview
 
@@ -11,10 +11,11 @@ Implemented core (Python package `radpipe/`, version `0.1`, OBSERVED: `radpipe/_
 - WP2 — contracts and evidence: schema validation (`radpipe/validate.py`, schemas in `schemas/`), secret redaction (`radpipe/redact.py`), and an append-only, hash-chained JSONL evidence store (`radpipe/evidence.py`).
 - WP3 — orchestration: a guarded cycle state machine (`radpipe/statemachine.py`), fail-closed policy gates (`radpipe/policy.py`), an allowlisted, shell-free, bounded subprocess executor (`radpipe/executor.py`), and a stage-pipe scheduler (`radpipe/scheduler.py`).
 - WP4 — the first project adapter, BibleApp QA (`radpipe/adapters/bibleapp.py`, `radpipe/adapters/probe.py`, example config `radpipe/adapters/bibleapp.example.json`).
+- Tools — the Lampy gates in `tools/`: `deploy_gate.py`, the mandatory verify-deploy-verify path for production changes to the MCP gateway (`gateway.py`) and the Bible app (`app_v2.py`), and `config_gate.py`, its sibling for the Lampy distro's supervisor, Apache and James config surfaces (config-as-code; the captured config snapshots live in the lampy-admin repo's `distro-config/`). Each gate keeps its own hash-chained evidence file, checked by its own independent chain verifier (`tools/verify_deploy_gate_chain.py`, `tools/verify_config_gate_chain.py`). See `tools/README.md`.
 
 Team and authority (OBSERVED: `README.md`): Kit Cosby holds authority and approvals; GPT is the independent architecture / testing / evidence-review partner; Muse operates, builds, and verifies; Gwen assists inside her trust boundary and her outputs are unverified leads, never evidence.
 
-Runtime placement (OBSERVED: `README.md`): an on-demand, non-production runner — no daemon, no scheduler entry — on the Lampy distro under `/home/mcpgw/projects/rad-pipeline/`, as user `radpipe`. Pilot project: BibleApp QA, non-production first. There is no database in this repository: persistence is files (JSON schemas, JSON adapter configuration, and the JSONL evidence store). See the ERD notes in §4.
+Runtime placement (OBSERVED: `README.md`): an on-demand, non-production runner — no daemon, no scheduler entry — on the Lampy distro under `/home/mcpgw/projects/rad-pipeline/`, as user `radpipe`. Pilot project: BibleApp QA, non-production first. There is no database in this repository: persistence is files (JSON schemas, JSON adapter configuration, and the JSONL evidence store). See the ERD notes in §4. Coordination between the team lanes is mail-first over Apache James (in force since 2026-12-09): lanes check their own James inbox, take instructions only From kit@ and claude@, and report by mail.
 
 ## 2. Context diagram
 
@@ -26,8 +27,12 @@ flowchart LR
     GWEN["Gwen - Assistant"]
     TARGET["Target Project - BibleApp Repository and Staging Services"]
     HOST["Lampy Runner Host"]
+    GATEWAY["MCP Gateway - gateway.py"]
+    BIBLEAPP["Bible App - app_v2.py Production Instances"]
+    JAMES["Apache James Mail"]
+    DISTROCFG["Distro-Config Store - lampy-admin distro-config/"]
     subgraph SYS["RAD Pipeline"]
-        CORE["radpipe Core, Schemas and BibleApp Adapter"]
+        CORE["radpipe Core, Schemas, BibleApp Adapter and tools/ Gates"]
     end
     KIT -->|"approval records and release authorizations"| CORE
     CORE -->|"acceptance reports and blocker notices"| KIT
@@ -41,9 +46,25 @@ flowchart LR
     TARGET -->|"baseline identity, artifact inventory and test results"| CORE
     CORE -->|"runner workspace files and evidence files"| HOST
     HOST -->|"stored evidence files and workspace files"| CORE
+    CLAUDE -->|"candidate gateway.py and app_v2.py files for the deploy gate"| CORE
+    CORE -->|"deploy-gate deployed gateway.py files"| GATEWAY
+    GATEWAY -->|"server tool counts and post-flight check results"| CORE
+    CORE -->|"deploy-gate deployed app_v2.py files"| BIBLEAPP
+    BIBLEAPP -->|"instance smoke-check and health results"| CORE
+    DISTROCFG -->|"captured distro config files as config-gate candidates"| CORE
+    CORE -->|"config-gate deployed supervisor, Apache and James config files"| HOST
+    KIT -->|"coordination mail"| JAMES
+    GPT -->|"coordination mail"| JAMES
+    CLAUDE -->|"coordination mail and reports"| JAMES
+    GWEN -->|"coordination mail"| JAMES
+    JAMES -->|"inbox mail - instructions only from kit@ and claude@"| CLAUDE
+    JAMES -->|"inbox mail"| KIT
+    JAMES -->|"inbox mail"| GPT
+    JAMES -->|"inbox mail"| GWEN
+    CORE -->|"run reports by mail"| JAMES
 ```
 
-Notes: Gwen's input is explicitly labelled unverified, matching `README.md` and `docs/ARCHITECTURE.md` §8. Notifications prompt review only and never change pipeline state (OBSERVED: `docs/STATE-MACHINE.md`).
+Notes: Gwen's input is explicitly labelled unverified, matching `README.md` and `docs/ARCHITECTURE.md` §8. Notifications prompt review only and never change pipeline state (OBSERVED: `docs/STATE-MACHINE.md`). The deploy gate (`tools/deploy_gate.py`, inside the system boundary) is the mandatory verify-deploy-verify path for production changes to the MCP gateway's `gateway.py` and the Bible app's `app_v2.py`; the config gate (`tools/config_gate.py`) mirrors it for the Lampy distro's supervisor, Apache and James config surfaces, whose captured snapshots live in the lampy-admin repo's `distro-config/` store (config-as-code, live since 2026-12-18). Coordination is mail-first over Apache James (in force since 2026-12-09): lanes check their own James inbox, take instructions only From kit@ and claude@, and report by mail. Grok and Gemini are gateway/mail lanes on the wider Lampy platform but are not drawn as RAD cycle actors — no source ties them to rad-pipeline cycle intake.
 
 ## 3. Level-1 DFD
 
@@ -56,9 +77,16 @@ flowchart LR
     CLAUDE["Muse - Operator"]
     GWEN["Gwen - Assistant"]
     TARGET["Target Project - BibleApp Repository and Staging Services"]
+    GATEWAY["MCP Gateway - gateway.py"]
+    BIBLEAPP["Bible App - app_v2.py Production Instances"]
+    JAMES["Apache James Mail"]
+    DISTROCFG["Distro-Config Store - lampy-admin distro-config/"]
+    HOST["Lampy Runner Host"]
     D1[("D1 Evidence Store - JSONL")]
     D2[("D2 Contract Schemas")]
     D3[("D3 Adapter Configuration")]
+    D4[("D4 Deploy Gate Evidence Store - JSONL")]
+    D5[("D5 Config Gate Evidence Store - JSONL")]
     P1["1.0 Validate and Record Evidence"]
     P2["2.0 Guard Cycle State Transitions"]
     P3["3.0 Evaluate Policy Gates"]
@@ -66,6 +94,8 @@ flowchart LR
     P5["5.0 Execute Allowlisted Tasks"]
     P6["6.0 Probe and Inventory the Target Project"]
     P7["7.0 Emit the Next-Cycle Intake Package"]
+    P8["8.0 Deploy Through the Deploy Gate"]
+    P9["9.0 Deploy Through the Config Gate"]
     CLAUDE -->|"cycle records and run specifications"| P4
     GWEN -->|"unverified lead notes"| P1
     GPT -->|"review finding records"| P1
@@ -94,13 +124,28 @@ flowchart LR
     P7 -->|"next-cycle intake packages"| D1
     P7 -->|"next-cycle intake notices"| CLAUDE
     P4 -->|"run results and acceptance reports"| KIT
+    P7 -->|"coordination reports and report mail"| JAMES
+    JAMES -->|"mail-first inbox messages - instructions only from kit@ and claude@"| CLAUDE
+    CLAUDE -->|"candidate gateway.py and app_v2.py files"| P8
+    P8 -->|"deployed gateway.py files"| GATEWAY
+    GATEWAY -->|"server tool counts and post-flight check results"| P8
+    P8 -->|"deployed app_v2.py files"| BIBLEAPP
+    BIBLEAPP -->|"instance smoke-check and health results"| P8
+    P8 -->|"deploy gate evidence records"| D4
+    P8 -->|"deploy gate verdicts and run reports"| CLAUDE
+    DISTROCFG -->|"captured distro config files as gate candidates"| P9
+    CLAUDE -->|"candidate supervisor, Apache and James config files"| P9
+    P9 -->|"deployed config files and activation requests"| HOST
+    HOST -->|"live config files and activation and post-flight results"| P9
+    P9 -->|"config gate evidence records"| D5
+    P9 -->|"config gate verdicts and run reports"| CLAUDE
 ```
 
-Process grounding: 1.0 = `radpipe/evidence.py` + `radpipe/validate.py` + `radpipe/redact.py`; 2.0 = `radpipe/statemachine.py`; 3.0 = `radpipe/policy.py` (including `CegGenerationGate` and `FlagGate`); 4.0 = `radpipe/scheduler.py` (stages run strictly in pipe order; parallelism only inside a stage, bounded by `parallel_bound`); 5.0 = `radpipe/executor.py` (`shell=False`, argv allowlist, timeout, output cap); 6.0 = `radpipe/adapters/bibleapp.py` + `probe.py`; 7.0 = the scheduler's cycle-close emission in `radpipe/scheduler.py`.
+Process grounding: 1.0 = `radpipe/evidence.py` + `radpipe/validate.py` + `radpipe/redact.py`; 2.0 = `radpipe/statemachine.py`; 3.0 = `radpipe/policy.py` (including `CegGenerationGate` and `FlagGate`); 4.0 = `radpipe/scheduler.py` (stages run strictly in pipe order; parallelism only inside a stage, bounded by `parallel_bound`); 5.0 = `radpipe/executor.py` (`shell=False`, argv allowlist, timeout, output cap); 6.0 = `radpipe/adapters/bibleapp.py` + `probe.py`; 7.0 = the scheduler's cycle-close emission in `radpipe/scheduler.py`; 8.0 = `tools/deploy_gate.py` — the mandatory verify-deploy-verify path for production `gateway.py` (MCP gateway) and `app_v2.py` (Bible app, prod / staging / debug instances) changes, with its own hash-chained evidence store D4 and the independent verifier `tools/verify_deploy_gate_chain.py`; 9.0 = `tools/config_gate.py` — the config gate mirroring 8.0 for the Lampy distro's supervisor, Apache and James config surfaces, with its own hash-chained evidence store D5 and the independent verifier `tools/verify_config_gate_chain.py`; the config surfaces themselves are captured as code in the lampy-admin repo's `distro-config/` store (config-as-code; surfaces embedding live secrets are withheld from that capture — see `tools/README.md`). Mail flows run over Apache James under the mail-first protocol (in force since 2026-12-09): lanes check their own James inbox, instructions are accepted only From kit@ and claude@, and reports go by mail.
 
 ## 4. ERD
 
-This repository has no relational database (OBSERVED: no database code or migrations in the tree at the reviewed HEAD; `docs/ARCHITECTURE.md` §11 specifies filesystem-backed records for the MVP). The entities below therefore model the actual persistent artifacts — schema-validated JSON records, the JSONL evidence envelope, JSON adapter configuration, and in-memory scheduler specifications that are persisted only through evidence and stage records. Attributes and types are taken from `schemas/*.schema.json` (schema_version `0.1`) and the dataclasses in `radpipe/scheduler.py` where a schema does not exist.
+This repository has no relational database (OBSERVED: no database code or migrations in the tree at the reviewed HEAD; `docs/ARCHITECTURE.md` §11 specifies filesystem-backed records for the MVP). The entities below therefore model the actual persistent artifacts — schema-validated JSON records, the JSONL evidence envelope, JSON adapter configuration, in-memory scheduler specifications that are persisted only through evidence and stage records, and the gate run records written by the `tools/` deploy and config gates, each in its own hash-chained JSONL evidence file. Attributes and types are taken from `schemas/*.schema.json` (schema_version `0.1`) and the dataclasses in `radpipe/scheduler.py` where a schema does not exist.
 
 ```mermaid
 erDiagram
@@ -116,6 +161,8 @@ erDiagram
     ARTIFACT ||--o{ ARTIFACT_LINK : "is linked through"
     ADAPTER_CONFIG ||--o{ CYCLE : "configures cycles for a project"
     CYCLE }o--o| CYCLE : "superseded by successor cycle"
+    DEPLOY_GATE_RECORD ||--|| GATE_EVIDENCE_ENVELOPE : "is chained in the deploy-gate chain"
+    CONFIG_GATE_RECORD ||--|| GATE_EVIDENCE_ENVELOPE : "is chained in the config-gate chain"
     CYCLE {
         string cycle_id PK
         string schema_version
@@ -219,6 +266,34 @@ erDiagram
         boolean idempotent
         int max_attempts
     }
+    DEPLOY_GATE_RECORD {
+        string run_id PK
+        string gate_version
+        string captured_at
+        string target
+        string instance
+        boolean dry_run
+        string candidate_sha256
+        string deployed_path
+        string verdict
+    }
+    CONFIG_GATE_RECORD {
+        string run_id PK
+        string gate_version
+        string captured_at
+        string target
+        string config_name
+        boolean dry_run
+        string candidate_sha256
+        string deployed_path
+        string verdict
+    }
+    GATE_EVIDENCE_ENVELOPE {
+        int seq PK
+        string prev_hash
+        string hash
+        string run_id FK
+    }
 ```
 
 Entity notes:
@@ -229,6 +304,7 @@ Entity notes:
 - RUN_SPEC / STAGE_SPEC / TASK_SPEC are dataclasses in `radpipe/scheduler.py`, not JSON schemas; a run is identified idempotently by `run_id` plus a content-hash fingerprint of the spec (OBSERVED: `radpipe/scheduler.py`). Their persistence is indirect, through stage and evidence records.
 - ADAPTER_CONFIG is the JSON adapter configuration shape exemplified by `radpipe/adapters/bibleapp.example.json` (project_id `bibleapp`, allowlist, batteries, endpoints, evidence_path, work_dir). No adapter-config schema file was observed.
 - FINDING persistence: no finding-store code was observed at the reviewed HEAD; findings are schema-defined records carried in cycle `open_findings` (finding_id pattern `FND-YYYYMMDD-NNN`) and referenced by evidence — INFERRED as records exchanged/stored alongside the evidence store, not as a separate implemented store.
+- DEPLOY_GATE_RECORD and CONFIG_GATE_RECORD are the run records written by `tools/deploy_gate.py` and `tools/config_gate.py` (OBSERVED: `tools/deploy_gate.py`, `tools/config_gate.py`, `tools/README.md`). Each gate appends exactly one record per run to its own hash-chained JSONL evidence file (`deploy-gate-evidence.jsonl` / `config-gate-evidence.jsonl`), in the same envelope shape as EVIDENCE_ENVELOPE — `{seq, prev_hash, hash, record}`, genesis hash of 64 zero digits — but in a separate chain from the pipeline's evidence store; the independent verifiers are `tools/verify_deploy_gate_chain.py` and `tools/verify_config_gate_chain.py`. Deploy-gate targets are `gateway` and `bible-app` (with `instance`); config-gate targets are `supervisor`, `apache` and `james` (with `config_name`). Verdicts include DEPLOYED, NO-OP, DRY-RUN, FAILED-PREFLIGHT, FAILED-ROLLED-BACK and FAILED-INTERNAL.
 
 ## 5. Grounding notes
 
@@ -240,6 +316,8 @@ Entity notes:
 - OBSERVED (`radpipe/executor.py`): argv allowlist, `shell=False`, per-task timeout with process-group kill, stdout/stderr capped (default 64 KiB each), timeout never reported as success.
 - OBSERVED (`radpipe/evidence.py`, `radpipe/redact.py`, `radpipe/validate.py`): records are redacted, then schema-validated, then appended; corrections supersede, never mutate; validation uses JSON Schema draft 2020-12 plus explicit RFC 3339 checks.
 - OBSERVED (`radpipe/adapters/bibleapp.example.json`): BibleApp adapter configuration shape, staging endpoints on the Lampy host, evidence path under `/home/mcpgw/projects/rad-pipeline/evidence/`, and `ceg_paradigm_cleanup` shown as `IN_PROGRESS` in the example.
+- OBSERVED (`tools/README.md`, `tools/deploy_gate.py`, `tools/config_gate.py`): the deploy gate is the mandatory path for production `gateway.py` / `app_v2.py` changes (verify-deploy-verify, verdicts, own hash-chained evidence file and independent verifier, per-run report); the config gate mirrors it for the supervisor / Apache / James config surfaces, with the config-as-code snapshots captured in the lampy-admin repo's `distro-config/` (surfaces embedding live secrets withheld from that capture).
+- OBSERVED (Lampy platform SAD §4.5, §8.1): Apache James is the platform mail system and the RAD coordination loop is mail-first over it — lanes check their own inbox, instructions are accepted only From kit@ and claude@, and reports go by mail (protocol in force since 2026-12-09).
 - INFERRED: the context/DFD grouping of Muse, GPT, and Gwen as external actors — the code has no user/actor subsystem; actor identity is a free-text `actor` string on stage and evidence records (schemas and `radpipe/scheduler.py` / `statemachine.py` defaults).
 - INFERRED: FINDING as a stored entity (see §4 note) — schema-observed, store not observed in code.
 - UNVERIFIED: the live Lampy runner workspace (`/home/mcpgw/projects/rad-pipeline/`) and any evidence files held there — not inspectable from this repository.
