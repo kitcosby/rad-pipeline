@@ -135,12 +135,14 @@ verdicts, same evidence discipline, its own chain
 (`config-gate-evidence.jsonl` in the same evidence directory).
 
 The config surface itself is captured as code in the **lampy-admin**
-repo under `distro-config/` (see its MANIFEST.md) — with two surfaces
-deliberately withheld from that public repo because the live files
-embed secret values: the supervisor config (forum `environment=`
-literals) and four James XMLs (TLS keystore `<secret>` elements).
-The gate operates on the live files regardless; only the snapshot
-is withheld.
+repo under `distro-config/` (see its MANIFEST.md). Four James XMLs
+are deliberately withheld from that public repo because the live
+files embed secret values (TLS keystore `<secret>` elements). The
+supervisor config was withheld for the same reason (forum
+`environment=` literals) until 2026-12-19, when those credentials
+moved to a locked secrets file and the cleaned config joined the
+capture. The gate operates on the live files regardless; only the
+snapshots are withheld.
 
 ## Usage
 
@@ -179,10 +181,15 @@ rename, mode/owner preserved), then activation — supervisor:
 `supervisorctl restart james`.
 
 **Post-flight** (any failure → auto-rollback + re-activate,
-FAILED-ROLLED-BACK): supervisor status sane (no FATAL/BACKOFF,
-RUNNING count not below pre-flight; the record also captures which
-pids changed — a comment-only change must change none); apache
-`GET /` on :80 answers 200; james SMTP port 2525 accepts a
+FAILED-ROLLED-BACK): supervisor — the after snapshot is **compared
+against the pre-flight snapshot**, polled until states settle or the
+health timeout; a deploy fails only if a program's state worsened
+(healthy → FATAL/BACKOFF, a regression in an untouched program, or a
+program the change touched not back in its pre-change state after
+its restart window). Bad states unchanged from pre-flight are
+carried and reported as `preexisting_bad`, never fatal; pid changes
+are recorded (a comment-only change must change none). Apache:
+`GET /` on :80 answers 200; james: SMTP port 2525 accepts a
 connection.
 
 ## Proof state (2026-12-18, chain seq 0–9)
@@ -206,6 +213,36 @@ connection.
   **live proof is deferred to the first real James config change** —
   James was not restarted for the proofs.
 
+## Proof state addendum (2026-12-19, gate 1.1.0, chain seq 10–14)
+
+- **seq 10 is the defect that commissioned this fix**: the first real
+  supervisor deploy (moving the forum credentials out of the conf
+  into a locked secrets file) FAILED-ROLLED-BACK under gate 1.0.0,
+  whose post-flight demanded zero bad programs in a single snapshot —
+  impossible while the pre-existing apache2 FATAL stands (httpd
+  serves :80; supervisorctl shows FATAL; awaiting a supervised
+  restart window), and racy against forum's restart. The change
+  itself was sound and was completed manually with gate-identical
+  mechanics; forum has run healthy on it since.
+- Gate 1.1.0: supervisor post-flight is a **comparison against the
+  pre-flight snapshot with polling** (see above). Under the fixed
+  logic the seq-10 change passes: forum is a touched program that
+  restarted and returned to RUNNING (pid change recorded, not fatal),
+  and apache2 FATAL is unchanged across the snapshots, so it is
+  carried as `preexisting_bad`.
+- seq 11: supervisor comment-only **DEPLOYED** with apache2 FATAL
+  present in both snapshots (`preexisting_bad: {apache2: FATAL}`,
+  `worsened: {}`, `pids_changed: {}` — nothing restarted).
+  seq 12: canonical restore **DEPLOYED**; live conf back at its
+  starting sha (95c45130…). seq 13: supervisor **NO-OP** regression.
+  seq 14: james **DRY-RUN** regression. The comparison logic is also
+  covered by synthetic-snapshot unit cases (unchanged-bad passes,
+  healthy→bad fails, touched restart settling through the poll
+  passes, untouched regression fails).
+- Verifier after seq 14: `records=15 breaks=0 head=74d7aec8…`. The
+  record envelope is unchanged, so `verify_config_gate_chain.py`
+  needed no modification.
+
 ## Files
 
 - `config_gate.py` — the gate (stdlib only, Python 3.10+). Deployed
@@ -213,4 +250,5 @@ connection.
   on the Lampy distro (identical hash).
 - `verify_config_gate_chain.py` — the independent chain verifier
   (shares no code with the gate). First verification:
-  `records=10 breaks=0 head=99dea7e8…`.
+  `records=10 breaks=0 head=99dea7e8…`; latest (2026-12-19):
+  `records=15 breaks=0 head=74d7aec8…`.
