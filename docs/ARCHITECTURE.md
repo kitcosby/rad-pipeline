@@ -27,6 +27,57 @@ This is not Scrum automation. It does not prescribe sprint ceremonies, story poi
 
 ## 3. Logical architecture
 
+### Context diagram
+
+Level-0 context for the pipeline and the production surfaces this repository's `tools/` gates serve. The maintained program-standard rendering (with the level-1 DFD and ERD) is in `docs/architecture.md` §2–§4; this diagram is consistent with it.
+
+```mermaid
+flowchart LR
+    KIT["Kit Cosby - Owner"]
+    GPT["GPT - Architecture and Evidence Reviewer"]
+    CLAUDE["Muse - Operator"]
+    GWEN["Gwen - Assistant"]
+    TARGET["Target Project - BibleApp Repository and Staging Services"]
+    HOST["Lampy Runner Host"]
+    GATEWAY["MCP Gateway - gateway.py"]
+    BIBLEAPP["Bible App - app_v2.py Production Instances"]
+    JAMES["Apache James Mail"]
+    DISTROCFG["Distro-Config Store - lampy-admin distro-config/"]
+    subgraph SYS["RAD Pipeline"]
+        CORE["radpipe Core, Schemas, BibleApp Adapter and tools/ Gates"]
+    end
+    KIT -->|"approval records and release authorizations"| CORE
+    CORE -->|"acceptance reports and blocker notices"| KIT
+    GPT -->|"architecture and test review findings"| CORE
+    CORE -->|"evidence packages for review"| GPT
+    CLAUDE -->|"cycle intake records and run specifications"| CORE
+    CORE -->|"run results and evidence records"| CLAUDE
+    GWEN -->|"unverified lead notes"| CORE
+    CORE -->|"scoped assistance requests"| GWEN
+    CORE -->|"git identity probes and HTTP identity probes"| TARGET
+    TARGET -->|"baseline identity, artifact inventory and test results"| CORE
+    CORE -->|"runner workspace files and evidence files"| HOST
+    HOST -->|"stored evidence files and workspace files"| CORE
+    CLAUDE -->|"candidate gateway.py and app_v2.py files for the deploy gate"| CORE
+    CORE -->|"deploy-gate deployed gateway.py files"| GATEWAY
+    GATEWAY -->|"server tool counts and post-flight check results"| CORE
+    CORE -->|"deploy-gate deployed app_v2.py files"| BIBLEAPP
+    BIBLEAPP -->|"instance smoke-check and health results"| CORE
+    DISTROCFG -->|"captured distro config files as config-gate candidates"| CORE
+    CORE -->|"config-gate deployed supervisor, Apache and James config files"| HOST
+    KIT -->|"coordination mail"| JAMES
+    GPT -->|"coordination mail"| JAMES
+    CLAUDE -->|"coordination mail and reports"| JAMES
+    GWEN -->|"coordination mail"| JAMES
+    JAMES -->|"inbox mail - instructions only from kit@ and claude@"| CLAUDE
+    JAMES -->|"inbox mail"| KIT
+    JAMES -->|"inbox mail"| GPT
+    JAMES -->|"inbox mail"| GWEN
+    CORE -->|"run reports by mail"| JAMES
+```
+
+The deploy gate (`tools/deploy_gate.py`, inside the system boundary) is the mandatory verify-deploy-verify path for production changes to the MCP gateway's `gateway.py` and the Bible app's `app_v2.py` (standing rule since 2026-12-18); the config gate (`tools/config_gate.py`) mirrors it for the Lampy distro's supervisor, Apache and James config surfaces, captured as code in the lampy-admin repo's `distro-config/` store. Coordination is mail-first over Apache James (in force since 2026-12-09): lanes check their own James inbox, take instructions only From kit@ and claude@, and report by mail. Grok and Gemini are gateway/mail lanes on the wider Lampy platform but are not drawn as RAD cycle actors — no source ties them to rad-pipeline cycle intake.
+
 - Orchestrator: evaluates state, prerequisites, concurrency limits, claims, retries and stop conditions.
 - Project adapter: supplies repository/build identity, environments, test commands, artifact inventory, policy gates and deployment identity.
 - Artifact registry: indexes requirements, design documents, diagrams, CEGs, source locations, tests, READMEs and descriptions.
@@ -34,7 +85,8 @@ This is not Scrum automation. It does not prescribe sprint ceremonies, story poi
 - Finding/reconciliation service: creates durable findings and maps each finding to all affected artifacts and owners.
 - Evidence ledger: immutable run records, raw outputs, hashes, versions, decisions and provenance.
 - Policy gate: enforces project-specific approvals, protected operations, branch/merge/deployment rules and CEG prerequisites.
-- Reporter/notifier: creates run summaries, blockers, completion notices and approved notifications.
+- Deploy and config gates (`tools/`): `deploy_gate.py` is the mandatory verify-deploy-verify path for production changes to the MCP gateway (`gateway.py`) and the Bible app (`app_v2.py`); `config_gate.py` mirrors it for the Lampy distro's supervisor, Apache and James config surfaces (config-as-code snapshots in the lampy-admin repo's `distro-config/`). Each gate keeps its own hash-chained evidence log with an independent chain verifier.
+- Reporter/notifier: creates run summaries, blockers, completion notices and approved notifications. Coordination notifications and reports go by mail over Apache James under the mail-first protocol (see §13, settled decisions).
 
 The first implementation should be a small modular application, not a distributed microservice system. Keep modules separable behind explicit contracts; do not introduce queues, databases or services until measured load requires them.
 
@@ -145,7 +197,7 @@ The core must not hard-code BibleApp paths, ports, CEG rules or Vercel behavior.
 
 ## 11. Initial deployment topology
 
-Start as a single-process modular runner on an approved development/QA host, with filesystem-backed append-only run/evidence records for the MVP; versioned JSON contracts; a declarative project adapter file; subprocess execution with timeouts, bounded output and explicit allowlisted commands; a dependency scheduler with bounded concurrency; human approval checkpoints; Markdown/JSON reports.
+Start as a single-process modular runner on an approved development/QA host, with filesystem-backed append-only run/evidence records for the MVP; versioned JSON contracts; a declarative project adapter file; subprocess execution with timeouts, bounded output and explicit allowlisted commands; a dependency scheduler with bounded concurrency; human approval checkpoints; Markdown/JSON reports. Settled placement (see §13): the runner executes on Lampy, at `/home/mcpgw/projects/rad-pipeline/` on the Lampy distro, as user `radpipe`, on demand — no daemon, no scheduler entry.
 
 Do not initially add a production daemon, database, message broker, container fleet or automatic deployment. Reassess only after an end-to-end pilot measures a real need.
 
@@ -168,10 +220,13 @@ The MVP is accepted only when a non-production pilot can:
 ## 13. Open design decisions
 
 - canonical implementation repository and owner;
-- whether the first runner executes on Lampy or a separate development host;
 - source-of-truth for requirements/design artifacts across projects;
 - exact schema evolution/versioning policy;
 - concurrency/resource limits per host and suite;
 - long-term evidence retention and storage;
-- approved email route and Muse recipient identity;
 - whether queue expiry should be time-based or event/state-based (must be owner-defined).
+
+### Settled since v0.1 (formerly listed as open above)
+
+- **Runner location — SETTLED:** the first runner executes on Lampy, not a separate development host. The runner sits at `/home/mcpgw/projects/rad-pipeline/` on the Lampy distro, runs as user `radpipe`, and is on-demand — no daemon, no scheduler entry (recorded in the companion `docs/architecture.md` §1 and the Lampy platform SAD §6.5).
+- **Email route and Muse recipient identity — SETTLED:** the approved route is the mail-first protocol over Apache James, in force since 2026-12-09 (Lampy platform SAD §4.5, §8.1). Lanes check their own James inbox, accept instructions only From kit@ and claude@, and report by mail; claude@ speaks for Kit in the PM loop. James is drawn as an external system in the context diagrams in §3 and in `docs/architecture.md` §2.
